@@ -43,4 +43,4 @@ Based on the PWskills Myntra review scraper project.
 ## My Changes
 - Set up the project with Python 3.10 and MongoDB Atlas
 - Added headless Chrome support
-- Handled missing price, rating and review data
+- Handled missing price, rating and review datacl

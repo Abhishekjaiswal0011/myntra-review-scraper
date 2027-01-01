@@ -1,51 +1,60 @@
-from flask import request
 from selenium import webdriver
-from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
 from src.exception import CustomException
 from bs4 import BeautifulSoup as bs
-import pandas as pd
-import os, sys
-import time
-from selenium.webdriver.chrome.options import Options
 from urllib.parse import quote
+import pandas as pd
+import shutil
+import sys
+import time
 
 
 class ScrapeReviews:
     def __init__(self,
-                 product_name:str,
-                 no_of_products:int):
+                 product_name: str,
+                 no_of_products: int):
         options = Options()
-        # options.add_argument("--no-sandbox")
-        # options.add_argument("--disable-dev-shm-usage")
-        # options.add_argument('--headless')
-        
-        # Start a new Chrome browser session
-        self.driver = webdriver.Chrome(options=options)
+        options.add_argument("--headless=new")
+        options.add_argument("--no-sandbox")
+        options.add_argument("--disable-dev-shm-usage")
+        options.add_argument("--window-size=1920,1080")
+        options.add_argument(
+            "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        )
+
+        # On a Linux server, use the installed Chromium
+        chromium = shutil.which("chromium")
+        chromedriver = shutil.which("chromedriver")
+
+        if chromium and chromedriver:
+            options.binary_location = chromium
+            self.driver = webdriver.Chrome(
+                service=Service(chromedriver), options=options
+            )
+        else:
+            self.driver = webdriver.Chrome(options=options)
 
         self.product_name = product_name
         self.no_of_products = no_of_products
 
     def scrape_product_urls(self, product_name):
         try:
-            search_string = product_name.replace(" ","-")
-            # no_of_products = int(self.request.form['prod_no'])
-
+            search_string = product_name.replace(" ", "-")
             encoded_query = quote(search_string)
-            # Navigate to the URL
+
             self.driver.get(
                 f"https://www.myntra.com/{search_string}?rawQuery={encoded_query}"
             )
-            myntra_text = self.driver.page_source
-            myntra_html = bs(myntra_text, "html.parser")
-            pclass = myntra_html.findAll("ul", {"class": "results-base"})
+            time.sleep(3)
+            myntra_html = bs(self.driver.page_source, "html.parser")
 
             product_urls = []
-            for i in pclass:
-                href = i.find_all("a", href=True)
-
-                for product_no in range(len(href)):
-                    t = href[product_no]["href"]
-                    product_urls.append(t)
+            for result in myntra_html.find_all("ul", {"class": "results-base"}):
+                for link in result.find_all("a", href=True):
+                    product_urls.append(link["href"])
 
             return product_urls
 
@@ -54,80 +63,62 @@ class ScrapeReviews:
 
     def extract_reviews(self, product_link):
         try:
-            productLink = "https://www.myntra.com/" + product_link
-            self.driver.get(productLink)
-            prodRes = self.driver.page_source
-            prodRes_html = bs(prodRes, "html.parser")
-            title_h = prodRes_html.findAll("title")
+            self.driver.get("https://www.myntra.com/" + product_link)
+            time.sleep(3)
+            page = bs(self.driver.page_source, "html.parser")
 
-            self.product_title = title_h[0].text
+            # Default values, used if something is missing on the page
+            self.product_title = page.title.text if page.title else "No title"
+            self.product_rating_value = "No rating"
+            self.product_price = "No price"
 
-            overallRating = prodRes_html.findAll(
-                "div", {"class": "index-overallRating"}
-            )
-            for i in overallRating:
-                self.product_rating_value = i.find("div").text
-            price = prodRes_html.findAll("span", {"class": "pdp-price"})
-            for i in price:
-                self.product_price = i.text
-            product_reviews = prodRes_html.find(
-                "a", {"class": "detailed-reviews-allReviews"}
-            )
+            for item in page.find_all("div", {"class": "index-overallRating"}):
+                self.product_rating_value = item.find("div").text
 
-            if not product_reviews:
-                return None
-            return product_reviews
+            for item in page.find_all("span", {"class": "pdp-price"}):
+                self.product_price = item.text
+
+            return page.find("a", {"class": "detailed-reviews-allReviews"})
+
         except Exception as e:
             raise CustomException(e, sys)
-        
-    def scroll_to_load_reviews(self):
-        # Change the window size to load more data
-        self.driver.set_window_size(1920, 1080)  # Example window size, adjust as needed
 
-        # Get the initial height of the page
-        last_height = self.driver.execute_script("return document.body.scrollHeight")
-        
-        # Scroll in smaller increments, waiting between scrolls
+    def scroll_to_load_reviews(self):
+        last_height = self.driver.execute_script(
+            "return document.body.scrollHeight"
+        )
+
         while True:
-            # Scroll down by a small amount
             self.driver.execute_script("window.scrollBy(0, 1000);")
-            time.sleep(3)  # Adjust this delay if needed
-            
-            # Calculate the new height after scrolling
-            new_height = self.driver.execute_script("return document.body.scrollHeight")
-            
-            # Break the loop if no new content is loaded after scrolling
+            time.sleep(3)
+
+            new_height = self.driver.execute_script(
+                "return document.body.scrollHeight"
+            )
             if new_height == last_height:
                 break
-            
-            # Update the last height for the next iteration
             last_height = new_height
 
-
-
-    def extract_products(self, product_reviews: list):
+    def extract_products(self, product_reviews):
         try:
-            t2 = product_reviews["href"]
-            Review_link = "https://www.myntra.com" + t2
-            self.driver.get(Review_link)
-            
+            review_link = "https://www.myntra.com" + product_reviews["href"]
+            self.driver.get(review_link)
+            time.sleep(3)
             self.scroll_to_load_reviews()
-            
-            review_page = self.driver.page_source
 
-            review_html = bs(review_page, "html.parser")
-            review = review_html.findAll(
+            review_html = bs(self.driver.page_source, "html.parser")
+
+            user_rating, user_comment, user_name = [], [], []
+            for box in review_html.find_all(
                 "div", {"class": "detailed-reviews-userReviewsContainer"}
-            )
-
-            for i in review:
-                user_rating = i.findAll(
+            ):
+                user_rating = box.find_all(
                     "div", {"class": "user-review-main user-review-showRating"}
                 )
-                user_comment = i.findAll(
+                user_comment = box.find_all(
                     "div", {"class": "user-review-reviewTextWrapper"}
                 )
-                user_name = i.findAll("div", {"class": "user-review-left"})
+                user_name = box.find_all("div", {"class": "user-review-left"})
 
             reviews = []
             for i in range(len(user_rating)):
@@ -138,22 +129,22 @@ class ScrapeReviews:
                         .get_text()
                         .strip()
                     )
-                except:
+                except Exception:
                     rating = "No rating Given"
                 try:
                     comment = user_comment[i].text
-                except:
+                except Exception:
                     comment = "No comment Given"
                 try:
                     name = user_name[i].find("span").text
-                except:
+                except Exception:
                     name = "No Name given"
                 try:
                     date = user_name[i].find_all("span")[1].text
-                except:
+                except Exception:
                     date = "No Date given"
 
-                mydict = {
+                reviews.append({
                     "Product Name": self.product_title,
                     "Over_All_Rating": self.product_rating_value,
                     "Price": self.product_price,
@@ -161,10 +152,9 @@ class ScrapeReviews:
                     "Rating": rating,
                     "Name": name,
                     "Comment": comment,
-                }
-                reviews.append(mydict)  #  a list of all dictionary elements
+                })
 
-            review_data = pd.DataFrame(
+            return pd.DataFrame(
                 reviews,
                 columns=[
                     "Product Name",
@@ -177,58 +167,34 @@ class ScrapeReviews:
                 ],
             )
 
-            return review_data
-
         except Exception as e:
             raise CustomException(e, sys)
-        
-    
-    def skip_products(self, search_string, no_of_products, skip_index):
-        product_urls: list = self.scrape_product_urls(search_string, no_of_products + 1)
-
-        product_urls.pop(skip_index)
 
     def get_review_data(self) -> pd.DataFrame:
         try:
-            # search_string = self.request.form["content"].replace(" ", "-")
-            # no_of_products = int(self.request.form["prod_no"])
-
-            product_urls = self.scrape_product_urls(product_name=self.product_name)
-
+            product_urls = self.scrape_product_urls(self.product_name)
             product_details = []
 
-            review_len = 0
+            for product_url in product_urls:
+                if len(product_details) >= self.no_of_products:
+                    break
 
-
-            while review_len < self.no_of_products:
-                product_url = product_urls[review_len]
                 review = self.extract_reviews(product_url)
-
                 if review:
-                    product_detail = self.extract_products(review)
-                    product_details.append(product_detail)
+                    product_details.append(self.extract_products(review))
 
-                    review_len += 1
-                else:
-                    product_urls.pop(review_len)
-
-            self.driver.quit()
+            if not product_details:
+                raise Exception(
+                    "No reviews found. Myntra may have blocked the browser "
+                    "or changed its page."
+                )
 
             data = pd.concat(product_details, axis=0)
-            
             data.to_csv("data.csv", index=False)
-            
-            return data   # For running Streamlit app, you can return the data as dataframe directly
-                
-            # For running Flask app, you can return the columns and values separately. Uncomment the following lines:
-
-            # columns = data.columns
-
-            # values = [[data.loc[i, col] for col in data.columns ] for i in range(len(data)) ]
-            
-            # return columns, values
-        
-    
+            return data
 
         except Exception as e:
             raise CustomException(e, sys)
+
+        finally:
+            self.driver.quit()
